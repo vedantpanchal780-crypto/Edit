@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>CutFlow AI</title>
+<style>
+:root{color-scheme:dark;--bg:#101013;--panel:#1b1b20;--line:#2e2e36;--tx:#f2f2f5;--mut:#92929e;--ac:#20d5d2}
+*{box-sizing:border-box;margin:0;-webkit-tap-highlight-color:transparent}
+body{background:var(--bg);color:var(--tx);font:14px system-ui,sans-serif;height:100dvh;display:flex;flex-direction:column;overflow:hidden;padding:env(safe-area-inset-top) 0 env(safe-area-inset-bottom)}
+button,input,select,textarea{font:inherit;color:inherit;background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 10px}
+button:active{border-color:var(--ac)}button:disabled{opacity:.35}.pri{background:var(--ac);color:#000;border:0;font-weight:700}
+header,.ctl{display:flex;gap:8px;align-items:center;padding:6px 10px}header .pri{margin-left:auto}
+#stage{flex:1;min-height:0;display:flex;justify-content:center;background:#000}
+canvas{max-width:100%;max-height:100%;touch-action:none}
+.ctl{justify-content:space-between}#time{color:var(--mut);font-variant-numeric:tabular-nums}
+#tlw{position:relative;height:152px;background:var(--panel)}
+#tl{overflow-x:auto;height:100%;padding:8px 50%}
+.tr{position:relative;height:40px;margin-bottom:6px;min-width:100%}
+.it{position:absolute;top:0;height:40px;border-radius:6px;background:#35566b;overflow:hidden;white-space:nowrap;padding:11px 6px;font-size:12px;border:2px solid transparent}
+.au{background:#36604a}.cap{background:#7a4f2b}.sel{border-color:#fff}
+#head{position:absolute;left:50%;top:0;bottom:0;width:2px;background:#fff;pointer-events:none}
+nav{display:flex;overflow-x:auto;gap:6px;padding:8px}nav button{flex:none;min-width:68px}
+#sheet{position:fixed;left:0;right:0;bottom:0;max-height:62%;overflow:auto;background:var(--panel);border-top:2px solid var(--ac);border-radius:16px 16px 0 0;padding:12px 12px calc(16px + env(safe-area-inset-bottom));display:none;flex-direction:column;gap:10px;z-index:5}
+.row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.row>*{flex:1}
+#out{white-space:pre-wrap;color:var(--mut)}textarea{min-height:64px}
+</style></head><body>
+<header><button id="undo">Undo</button><button id="redo">Redo</button><button id="ai">AI Settings</button><button class="pri" id="exp">Export</button></header>
+<div id="stage"><canvas id="cv" width="720" height="1280"></canvas></div>
+<div class="ctl"><button id="play">Play</button><span id="time">0:00.0 / 0:00.0</span><button id="imp">Add video</button></div>
+<div id="tlw"><div id="tl"><div class="tr" id="vt"></div><div class="tr" id="at"></div><div class="tr" id="ct"></div></div><div id="head"></div></div>
+<nav id="nav"></nav><div id="sheet"></div>
+<input type="file" id="vf" accept="video/*" multiple hidden><input type="file" id="af" accept="audio/*" hidden>
+<script>
+const $=s=>document.querySelector(s),cv=$('#cv'),g=cv.getContext('2d'),PPS=50;
+let clips=[],texts=[],music=null,t=0,playing=false,sel=null,hist=[],fut=[],last=0,ac,dest,rec=null;
+const FX={None:'none',Cinematic:'contrast(1.25) saturate(.8) sepia(.2) brightness(.92)','B&W':'grayscale(1) contrast(1.15)',Warm:'sepia(.35) saturate(1.3)',Vivid:'saturate(1.8) contrast(1.1)',Blur:'blur(8px)',Glitch:'saturate(1.6) hue-rotate(15deg)'};
+const len=c=>(c.out-c.in)/c.speed,total=()=>clips.reduce((a,c)=>a+len(c),0);
+const at=x=>{let s=0;for(const c of clips){if(x<s+len(c))return{c,s};s+=len(c)}return null};
+const fmt=s=>Math.floor(s/60)+':'+(s%60).toFixed(1).padStart(4,'0');
+
+/* history: media elements are shared, settings are copied */
+const snap=()=>({clips:clips.map(c=>({...c})),texts:texts.map(x=>({...x})),music:music&&{...music},i:clips.indexOf(sel),j:texts.indexOf(sel)});
+function save(){hist.push(snap());if(hist.length>50)hist.shift();fut=[]}
+function restore(from,to){if(!from.length)return;pause();to.push(snap());const s=from.pop();({clips,texts,music}=s);sel=clips[s.i]||texts[s.j]||null;render()}
+$('#undo').onclick=()=>restore(hist,fut);$('#redo').onclick=()=>restore(fut,hist);
+
+function audio(){if(!ac){ac=new AudioContext();dest=ac.createMediaStreamDestination()}ac.resume()}
+function wire(el){audio();el.gain=ac.createGain();ac.createMediaElementSource(el).connect(el.gain);el.gain.connect(ac.destination);el.gain.connect(dest)}
+$('#imp').onclick=()=>$('#vf').click();
+$('#vf').onchange=e=>{for(const f of e.target.files){const v=document.createElement('video');v.playsInline=true;v.preload='auto';v.src=URL.createObjectURL(f);wire(v);
+ v.onloadedmetadata=()=>{if(!isFinite(v.duration))return alert('This file has no readable duration. Try an MP4.');save();const c={v,name:f.name,in:0,out:v.duration,speed:1,fx:'None',op:1,vol:1,mute:false};clips.push(c);sel=c;render()};
+ v.onerror=()=>alert('Cannot play '+f.name)}e.target.value=''};
+$('#af').onchange=e=>{const f=e.target.files[0];if(!f)return;const a=new Audio(URL.createObjectURL(f));wire(a);a.onloadedmetadata=()=>{save();music={a,name:f.name,vol:.6};render()};e.target.value=''};
+
+function render(){
+ const put=(id,list)=>{const tr=$(id);tr.innerHTML='';for(const [o,s,d,label,cls] of list){const el=document.createElement('div');el.className='it '+cls+(o===sel?' sel':'');el.style.cssText=`left:${s*PPS}px;width:${Math.max(d*PPS,8)}px`;el.textContent=label;el.onclick=()=>{sel=o;render()};tr.append(el)}};
+ let s=0;put('#vt',clips.map(c=>{const r=[c,s,len(c),c.name+' '+c.speed+'x',''];s+=len(c);return r}));
+ put('#at',music?[[music,0,Math.min(music.a.duration,total()||music.a.duration),music.name,'au']]:[]);
+ put('#ct',texts.map(x=>[x,x.start,x.end-x.start,x.text,'cap']));
+ $('#vt').style.width=Math.max(total(),...texts.map(x=>x.end),0)*PPS+'px';
+ t=Math.min(t,total());$('#tl').scrollLeft=t*PPS}
+$('#tl').onscroll=()=>{if(!playing)t=Math.min($('#tl').scrollLeft/PPS,total())};
+
+function play(){if(!clips.length)return;audio();if(t>=total()-.05)t=0;playing=true;last=performance.now();$('#play').textContent='Pause'}
+function pause(){playing=false;$('#play').textContent='Play';clips.forEach(c=>c.v.pause());music?.a.pause();if(rec?.state==='recording')rec.stop()}
+$('#play').onclick=()=>playing?pause():play();
+document.addEventListener('visibilitychange',()=>document.hidden&&pause());
+
+function sync(el,want,rate){el.playbackRate=rate;if(Math.abs(el.currentTime-want)>(playing?.3:.04)&&!el.seeking)el.currentTime=want;if(playing&&el.paused)el.play().catch(()=>{});if(!playing&&!el.paused)el.pause()}
+function draw(now){
+ if(playing){t+=Math.min((now-last)/1000,.1);if(t>=total()){t=total();pause()}else $('#tl').scrollLeft=t*PPS}last=now;
+ const hit=at(Math.min(t,total()-.001));g.filter='none';g.globalAlpha=1;g.fillStyle='#000';g.fillRect(0,0,720,1280);
+ clips.forEach(c=>{if(c.v!==hit?.c.v)c.v.pause()});
+ if(hit){const{c,s}=hit,v=c.v;sync(v,c.in+(t-s)*c.speed,c.speed);v.gain.gain.value=c.mute?0:c.vol;
+  const k=Math.min(720/v.videoWidth,1280/v.videoHeight)||0,w=v.videoWidth*k,h=v.videoHeight*k,x=(720-w)/2,y=(1280-h)/2;
+  g.globalAlpha=c.op;g.filter=FX[c.fx];if(w)g.drawImage(v,x,y,w,h);
+  if(c.fx==='Glitch'&&w)for(let i=0;i<5;i++){const sy=Math.random()*(v.videoHeight-30);g.drawImage(v,0,sy,v.videoWidth,30,x+Math.random()*60-30,y+sy*k,w,30*k)}}
+ else{g.fillStyle='#92929e';g.textAlign='center';g.font='36px system-ui';g.fillText('Tap "Add video" to start',360,640)}
+ if(music){music.a.gain.gain.value=music.vol;if(t<music.a.duration)sync(music.a,t,1);else music.a.pause()}
+ g.filter='none';g.textAlign='center';g.textBaseline='middle';g.lineJoin='round';
+ for(const x of texts){x.box=null;if(t<x.start||t>=x.end)continue;g.globalAlpha=x.op;g.font=`800 ${x.size}px system-ui`;
+  const lines=[''];for(const word of x.text.split(' ')){const n=(lines.at(-1)+' '+word).trim();if(g.measureText(n).width>660&&lines.at(-1))lines.push(word);else lines[lines.length-1]=n}
+  const h=lines.length*x.size*1.15;g.lineWidth=x.size/6;g.strokeStyle='#000';g.fillStyle=x.color;
+  lines.forEach((l,i)=>{const y=x.y-h/2+(i+.5)*x.size*1.15;g.strokeText(l,x.x,y);g.fillText(l,x.x,y)});
+  x.box={w:Math.max(...lines.map(l=>g.measureText(l).width)),h};}
+ g.globalAlpha=1;$('#time').textContent=fmt(t)+' / '+fmt(total());requestAnimationFrame(draw)}
+
+let drag=null;
+const pt=e=>{const r=cv.getBoundingClientRect();return[(e.clientX-r.left)*720/r.width,(e.clientY-r.top)*1280/r.height]};
+cv.onpointerdown=e=>{const[x,y]=pt(e),o=[...texts].reverse().find(o=>o.box&&Math.abs(x-o.x)<o.box.w/2+20&&Math.abs(y-o.y)<o.box.h/2+20);if(o){save();sel=o;drag={o,dx:o.x-x,dy:o.y-y};cv.setPointerCapture(e.pointerId);render()}};
+cv.onpointermove=e=>{if(drag){const[x,y]=pt(e);drag.o.x=x+drag.dx;drag.o.y=y+drag.dy}};
+cv.onpointerup=cv.onpointercancel=()=>drag=null;
+
+/* sheets */
+function open(html){$('#sheet').innerHTML=html+'<button onclick="shut()">Close</button>';$('#sheet').style.display='flex'}
+function shut(){$('#sheet').style.display='none'}
+const vclip=()=>clips.includes(sel)?sel:at(t)?.c;
+function cut(mode){const h=at(t);if(mode==='del'){if(!sel)return alert('Select an item first.');save();clips=clips.filter(c=>c!==sel);texts=texts.filter(x=>x!==sel);if(sel===music){music.a.pause();music=null}sel=null;return render()}
+ if(!h)return alert('Move the playhead over a clip.');const{c,s}=h,p=c.in+(t-s)*c.speed;if(p-c.in<.1||c.out-p<.1)return alert('Too close to the clip edge.');pause();save();
+ if(mode==='split'){const b={...c,in:p};clips.splice(clips.indexOf(c)+1,0,b);c.out=p;sel=b}else if(mode==='in'){c.in=p;t=s}else c.out=p;render()}
+function addText(o={}){const start=Math.max(0,+(o.start??t)||0);const x={text:String(o.text||'Your text'),color:/^#[0-9a-f]{6}$/i.test(o.color)?o.color:'#ffffff',size:+o.size||64,start,end:Math.max(start+.3,+o.end||start+3),x:360,y:960,op:1};texts.push(x);sel=x;return x}
+function slider(label,obj,key,max){open(`<label>${label}<div class="row"><input type="range" id="r" min="0" max="${max}" step=".01" value="${obj[key]}"></div></label>`);let first=true;$('#r').oninput=e=>{if(first){save();first=false;obj=clips[0]&&clips.includes(obj)?obj:obj}obj[key]=+e.target.value}}
+const tools={
+ Split:()=>cut('split'),'Trim start':()=>cut('in'),'Trim end':()=>cut('out'),Delete:()=>cut('del'),
+ Effects(){const c=vclip();if(!c)return alert('Add a video first.');open('<div class="row">'+Object.keys(FX).map(k=>`<button data-k="${k}">${k}</button>`).join('')+'</div>');$('#sheet .row').onclick=e=>{const k=e.target.dataset.k;if(k){save();c.fx=k}}},
+ Opacity(){const o=texts.includes(sel)?sel:vclip();o?slider('Opacity',o,'op',1):alert('Select a clip or text.')},
+ Audio(){const c=vclip();open(`<div class="row"><button id="mu">${c?.mute?'Unmute':'Mute'} video</button><button id="bg">Import music</button></div>${c?'<label>Video volume<div class="row"><input type="range" id="vv" max="1" step=".01" value="'+c.vol+'"></div></label>':''}${music?'<label>Music volume<div class="row"><input type="range" id="mv" max="1" step=".01" value="'+music.vol+'"></div></label>':''}`);
+  $('#mu').onclick=()=>{if(c){save();c.mute=!c.mute;tools.Audio()}};$('#bg').onclick=()=>{audio();$('#af').click();shut()};
+  if(c){$('#vv').onpointerdown=save;$('#vv').oninput=e=>c.vol=+e.target.value}if(music){$('#mv').onpointerdown=save;$('#mv').oninput=e=>music.vol=+e.target.value}},
+ Text(){const x=texts.includes(sel)?sel:null;open(`<textarea id="tx" placeholder="Caption text"></textarea><div class="row"><input type="color" id="co" value="${x?.color||'#ffffff'}"><input type="number" id="sz" value="${x?.size||64}" aria-label="Font size"></div><div class="row"><label>Start (s)<input type="number" id="st" step=".1" value="${(x?x.start:t).toFixed(1)}"></label><label>End (s)<input type="number" id="en" step=".1" value="${(x?x.end:t+3).toFixed(1)}"></label></div><div class="row"><button id="new" class="pri">Add text</button>${x?'<button id="up">Update selected</button>':''}<button id="auto">Auto-caption script</button></div>`);
+  $('#tx').value=x?.text||'';const val=()=>({text:$('#tx').value.trim(),color:$('#co').value,size:$('#sz').value,start:$('#st').value,end:$('#en').value});
+  $('#new').onclick=()=>{save();addText(val());render();shut()};
+  if(x)$('#up').onclick=()=>{save();const v=val();Object.assign(x,{text:v.text||x.text,color:v.color,size:+v.size||64,start:+v.start,end:Math.max(+v.end,+v.start+.3)});render();shut()};
+  $('#auto').onclick=()=>{const w=$('#tx').value.trim().split(/\s+/).filter(Boolean),d=total();if(!w.length||!d)return alert('Add a video and paste your script.');save();const n=Math.ceil(w.length/4);for(let i=0;i<n;i++)addText({text:w.slice(i*4,i*4+4).join(' '),start:i*d/n,end:(i+1)*d/n,color:$('#co').value,size:$('#sz').value});render();shut()}},
+ Speed(){const c=vclip();if(!c)return alert('Add a video first.');open('<div class="row">'+[.5,.75,1,1.25,1.5,2].map(v=>`<button data-v="${v}">${v}x</button>`).join('')+'</div>');$('#sheet .row').onclick=e=>{const v=+e.target.dataset.v;if(v){save();c.speed=v;render()}}},
+ 'AI Copilot':copilot};
+for(const k in tools){const b=document.createElement('button');b.textContent=k;if(k==='AI Copilot')b.className='pri';b.onclick=tools[k];$('#nav').append(b)}
+
+/* export: records the canvas in real time */
+$('#exp').onclick=()=>{if(!clips.length)return alert('Add a video first.');if(!window.MediaRecorder)return alert('MediaRecorder is not supported here.');pause();audio();t=0;$('#tl').scrollLeft=0;
+ const type=['video/mp4','video/webm;codecs=vp8,opus','video/webm'].find(m=>MediaRecorder.isTypeSupported(m)),stream=new MediaStream([...cv.captureStream(30).getTracks(),...dest.stream.getTracks()]),parts=[];
+ rec=new MediaRecorder(stream,{mimeType:type,videoBitsPerSecond:6e6});rec.ondataavailable=e=>parts.push(e.data);
+ rec.onstop=()=>{rec=null;shut();deliver(new Blob(parts,{type}),'cutflow-'+Date.now()+(type.includes('mp4')?'.mp4':'.webm'))};
+ open('<b>Exporting. Keep the app open. Close or Pause stops early.</b>');$('#sheet button').onclick=()=>{pause();shut()};
+ setTimeout(()=>{rec.start(500);play()},400)};
+function deliver(blob,name){const fs=window.Capacitor?.Plugins?.Filesystem;
+ if(fs){const r=new FileReader();r.onload=()=>fs.writeFile({path:name,data:r.result.split(',')[1],directory:'DOCUMENTS'}).then(()=>alert('Saved to Documents/'+name),e=>alert('Save failed: '+e.message));r.readAsDataURL(blob);return}
+ const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download=name;open('<b>Export ready</b>');a.textContent='Save '+name;a.style.color='var(--ac)';$('#sheet').prepend(a)}
+
+/* AI */
+let cfg={mode:'cloud',provider:'gemini',key:'',model:'gemini-flash-latest',base:'https://api.openai.com/v1',path:'/sdcard/Download/gemma-3-1b-it-Q4_K_M.gguf'};
+try{Object.assign(cfg,JSON.parse(localStorage.cutflow||'{}'))}catch{}
+$('#ai').onclick=()=>{open(`<div class="row"><button id="tc">Cloud API</button><button id="tl2">Offline Local AI</button></div>
+<div id="pc"><div class="row"><select id="provider"><option value="gemini">Gemini</option><option value="groq">Groq</option><option value="openai">OpenAI-compatible</option></select></div><div class="row"><input id="key" type="password" placeholder="API key"></div><div class="row"><input id="model" placeholder="Model name"></div><div class="row"><input id="base" placeholder="Base URL (OpenAI-compatible only)"></div></div>
+<div id="pl"><div class="row"><input id="path"></div><small>n_ctx 1024, 4 threads. Needs the LlamaCpp plugin in your APK.</small></div><button class="pri" id="ok">Save settings</button>`);
+ let mode=cfg.mode;const tab=m=>{mode=m;$('#pc').hidden=m!=='cloud';$('#pl').hidden=m!=='local';$('#tc').className=m==='cloud'?'pri':'';$('#tl2').className=m==='local'?'pri':''};
+ ['provider','key','model','base','path'].forEach(k=>$('#'+k).value=cfg[k]);$('#tc').onclick=()=>tab('cloud');$('#tl2').onclick=()=>tab('local');tab(mode);
+ $('#ok').onclick=()=>{cfg.mode=mode;['provider','key','model','base','path'].forEach(k=>cfg[k]=$('#'+k).value.trim());try{localStorage.cutflow=JSON.stringify(cfg)}catch{}shut()}};
+let llm=null,llmPath='';
+async function ask(prompt){
+ if(cfg.mode==='local'){const P=window.Capacitor?.Plugins?.LlamaCpp;if(!P)throw Error('LlamaCpp plugin not found. Run inside your Capacitor APK.');
+  if(!llm||llmPath!==cfg.path){if(llm)await P.releaseContext?.({contextId:1});llm=null;const ctx=await P.initContext({contextId:1,params:{model:cfg.path,n_ctx:1024,n_threads:4}})||{};ctx.model={chatTemplates:{minja:false,llamaChat:false}};llm=ctx;llmPath=cfg.path}
+  const r=await P.completion({contextId:1,params:{prompt:`<start_of_turn>user\n${prompt}<end_of_turn>\n<start_of_turn>model\n`,n_predict:300,temperature:.6,stop:['<end_of_turn>'],emit_partial_completion:false}});return r.text||r.content||''}
+ if(!cfg.key||!cfg.model)throw Error('Add your API key and model name in AI Settings.');
+ const gem=cfg.provider==='gemini',base=cfg.provider==='groq'?'https://api.groq.com/openai/v1':cfg.base.replace(/\/$/,'');
+ const r=await fetch(gem?`https://generativelanguage.googleapis.com/v1beta/models/${cfg.model}:generateContent`:base+'/chat/completions',{method:'POST',headers:{'Content-Type':'application/json',...(gem?{'x-goog-api-key':cfg.key}:{Authorization:'Bearer '+cfg.key})},body:JSON.stringify(gem?{contents:[{parts:[{text:prompt}]}]}:{model:cfg.model,messages:[{role:'user',content:prompt}]})});
+ const d=await r.json();if(!r.ok)throw Error(d.error?.message||'Request failed: '+r.status);
+ return gem?d.candidates?.[0]?.content?.parts?.map(p=>p.text||'').join('')||'':d.choices[0].message.content}
+function apply(list){if(!list.length)return 0;save();let n=0;const c=vclip();
+ for(const a of list){const v=a.value;
+  if(a.type==='add_text'&&a.text){const keep=sel;addText(a);sel=keep;n++}
+  else if(c&&a.type==='speed'&&+v){c.speed=Math.min(2,Math.max(.5,+v));n++}
+  else if(c&&a.type==='opacity'&&v!=null&&!isNaN(v)){c.op=Math.min(1,Math.max(0,v>1?v/100:+v));n++}
+  else if(c&&a.type==='effect'&&Object.hasOwn(FX,v)){c.fx=v;n++}}
+ render();return n}
+function copilot(){open(`<b>AI Copilot</b><textarea id="q" placeholder="Write a hook about dopamine and add it at 0s"></textarea><button class="pri" id="go">Ask</button><div id="out"></div>`);
+ $('#go').onclick=async()=>{const q=$('#q').value.trim(),out=$('#out'),go=$('#go');if(!q)return;go.disabled=true;out.textContent='Thinking…';
+  try{const raw=await ask(`You are a video editing assistant. Reply ONLY with JSON: {"reply":"short answer","actions":[]}. Action types: {"type":"add_text","text":"","start":0,"end":3}, {"type":"speed","value":1.5}, {"type":"opacity","value":80}, {"type":"effect","value":"${Object.keys(FX).join('|')}"}. Add actions only if asked to change the video. Video length ${total().toFixed(1)}s, playhead ${t.toFixed(1)}s.\nRequest: ${q}`);
+   let j;try{j=JSON.parse(raw.match(/\{[\s\S]*\}/)[0])}catch{out.textContent=raw||'Empty reply.';return}
+   const n=apply(Array.isArray(j.actions)?j.actions:[]);out.textContent=(j.reply||'Done.')+(n?`\n${n} edit(s) applied. Undo reverses them.`:'')}
+  catch(e){out.textContent=e.message}finally{go.disabled=false}}}
+render();requestAnimationFrame(draw);
+</script></body></html>
